@@ -1,0 +1,183 @@
+"""bd-lane-wrapper.sh must work when only the `bd` function survives.
+
+Some shells restore functions from a snapshot that carries `bd` but none of the
+`_il_*` helpers the wrapper defines. A fresh non-interactive bash in that state
+must still forward bare `bd` calls to the real binary: same arguments, stdout,
+stderr and exit status. A failed query must never look like an empty queue.
+
+Every test runs a fresh `bash --noprofile --norc` under `env -i` with an
+isolated HOME and a stub `bd` first on PATH. No real bd, no live data.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+
+WRAPPER = Path(
+    os.environ.get(
+        "BD_LANE_WRAPPER",
+        Path(__file__).resolve().parents[2] / "scripts" / "bd-lane-wrapper.sh",
+    )
+)
+
+STUB = r"""#!/bin/sh
+# Records one argument per line, then replays the configured outcome.
+: > "$STUB_DIR/args"
+for a in "$@"; do printf '%s\n' "$a" >> "$STUB_DIR/args"; done
+[ -f "$STUB_DIR/stdout" ] && cat "$STUB_DIR/stdout"
+[ -f "$STUB_DIR/stderr" ] && cat "$STUB_DIR/stderr" >&2
+exit "$(cat "$STUB_DIR/rc" 2>/dev/null || echo 0)"
+"""
+
+
+def _bd_only_fragment(tmp: Path) -> Path:
+    """Model the observed snapshot: `bd` is restored, `_il_bd_real` is not."""
+    out = tmp / "bd-only.sh"
+    script = f"source {shlex.quote(str(WRAPPER))} 2>/dev/null; declare -f bd"
+    res = subprocess.run(
+        ["env", "-i", f"HOME={tmp}", "PATH=/usr/bin:/bin", "bash", "--noprofile", "--norc", "-c", script],
+        capture_output=True, text=True, check=True,
+    )
+    assert "_il_bd_real" not in res.stdout.split("bd ()", 1)[0]
+    out.write_text(res.stdout)
+    return out
+
+
+@pytest.fixture()
+def sandbox(tmp_path: Path):
+    stub_dir = tmp_path / "stub"
+    bin_dir = tmp_path / "bin"
+    home = tmp_path / "home"
+    for d in (stub_dir, bin_dir, home):
+        d.mkdir()
+    stub = bin_dir / "bd"
+    stub.write_text(STUB)
+    stub.chmod(0o755)
+    return {"tmp": tmp_path, "stub": stub_dir, "bin": bin_dir, "home": home}
+
+
+def _run(sandbox, body: str, *, fragment: Path | None, extra_env: dict | None = None):
+    """Fresh bash, cleared environment, optional fragment-only function restore."""
+    env = {
+        "HOME": str(sandbox["home"]),
+        "PATH": f"{sandbox['bin']}:/usr/bin:/bin",
+        "STUB_DIR": str(sandbox["stub"]),
+    }
+    env.update(extra_env or {})
+    if fragment is None:
+        pre = f"source {shlex.quote(str(WRAPPER))}; "
+    else:
+        pre = f"source {shlex.quote(str(fragment))}; "
+    cmd = ["env", "-i"] + [f"{k}={v}" for k, v in env.items()]
+    cmd += ["bash", "--noprofile", "--norc", "-c", pre + body]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+
+
+def _args(sandbox) -> list[str]:
+    return (sandbox["stub"] / "args").read_text().splitlines()
+
+
+def _set(sandbox, *, stdout="", stderr="", rc=0):
+    (sandbox["stub"] / "stdout").write_text(stdout)
+    (sandbox["stub"] / "stderr").write_text(stderr)
+    (sandbox["stub"] / "rc").write_text(str(rc))
+
+
+QUERY = "bd list -l plan-backlog --status=open"
+EXPECTED_ARGS = ["list", "-l", "plan-backlog", "--status=open"]
+
+
+@pytest.fixture(params=["bd-only-snapshot", "sourced-wrapper"])
+def fragment(request, sandbox):
+    return _bd_only_fragment(sandbox["tmp"]) if request.param == "bd-only-snapshot" else None
+
+
+def test_nonempty_list_forwards_args_and_output(sandbox, fragment):
+    _set(sandbox, stdout='[{"id":"x-1"}]\n', rc=0)
+    r = _run(sandbox, QUERY, fragment=fragment)
+    assert (r.returncode, r.stdout, r.stderr) == (0, '[{"id":"x-1"}]\n', "")
+    assert _args(sandbox) == EXPECTED_ARGS
+
+
+def test_empty_list_is_a_clean_empty_success(sandbox, fragment):
+    _set(sandbox, stdout="", rc=0)
+    r = _run(sandbox, QUERY, fragment=fragment)
+    assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    assert _args(sandbox) == EXPECTED_ARGS
+
+
+def test_failed_query_is_not_an_empty_queue(sandbox, fragment):
+    _set(sandbox, stdout="", stderr="bd: database unreachable\n", rc=37)
+    r = _run(sandbox, QUERY, fragment=fragment)
+    assert r.returncode == 37
+    assert r.stdout == ""
+    assert r.stderr == "bd: database unreachable\n"
+    assert "command not found" not in r.stderr
+    assert _args(sandbox) == EXPECTED_ARGS
+
+
+def test_arguments_with_spaces_survive(sandbox, fragment):
+    _set(sandbox, stdout="ok\n")
+    r = _run(sandbox, "bd list --title-contains 'two words' -l 'a b'", fragment=fragment)
+    assert r.returncode == 0
+    assert _args(sandbox) == ["list", "--title-contains", "two words", "-l", "a b"]
+
+
+def test_disabled_wrapper_forwards_unchanged(sandbox, fragment):
+    _set(sandbox, stdout="d\n", rc=5)
+    r = _run(sandbox, "bd create 'my title'", fragment=fragment, extra_env={"BD_LANE_DISABLE": "1"})
+    assert (r.returncode, r.stdout) == (5, "d\n")
+    assert _args(sandbox) == ["create", "my title"]
+
+
+def test_no_arguments_forwards(sandbox, fragment):
+    _set(sandbox, stdout="usage\n", rc=2)
+    r = _run(sandbox, "bd", fragment=fragment)
+    assert (r.returncode, r.stdout) == (2, "usage\n")
+    assert _args(sandbox) == []
+
+
+def test_create_without_helpers_forwards_untagged(sandbox):
+    """With the snapshot's bd alone, create still reaches bd; no lane injection."""
+    _set(sandbox, stdout="made\n", rc=0)
+    r = _run(sandbox, "bd create 'a title' -p 2", fragment=_bd_only_fragment(sandbox["tmp"]))
+    assert (r.returncode, r.stdout) == (0, "made\n")
+    assert _args(sandbox) == ["create", "a title", "-p", "2"]
+
+
+def test_create_with_explicit_labels_is_untouched(sandbox, fragment):
+    _set(sandbox, stdout="made\n")
+    r = _run(sandbox, "bd create 'a title' --labels=mine", fragment=fragment)
+    assert r.returncode == 0
+    assert _args(sandbox) == ["create", "a title", "--labels=mine"]
+
+
+def test_create_no_lane_flag_is_stripped(sandbox, fragment):
+    _set(sandbox, stdout="made\n")
+    r = _run(sandbox, "bd create 'a title' --no-lane", fragment=fragment)
+    assert r.returncode == 0
+    assert _args(sandbox) == ["create", "a title"]
+
+
+def test_create_still_gets_lane_when_wrapper_sourced(sandbox):
+    """Normal sourced use: a sideband lane is applied to create."""
+    sess = "sess1"
+    lane_dir = sandbox["home"] / ".interband" / "interphase" / "lane"
+    lane_dir.mkdir(parents=True)
+    (lane_dir / f"{sess}.json").write_text('{"payload":{"lane":"mylane"}}')
+    _set(sandbox, stdout="made\n")
+    r = _run(sandbox, "bd create 'a title'", fragment=None, extra_env={"CLAUDE_SESSION_ID": sess})
+    assert r.returncode == 0
+    assert _args(sandbox) == ["create", "a title", "--labels=mylane"]
+
+
+def test_create_without_helpers_still_strips_no_lane(sandbox):
+    _set(sandbox, stdout="made\n")
+    r = _run(sandbox, "bd create 'a title' --no-lane", fragment=_bd_only_fragment(sandbox["tmp"]))
+    assert r.returncode == 0
+    assert _args(sandbox) == ["create", "a title"]

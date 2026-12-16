@@ -173,13 +173,27 @@ _il_bd_scan_args() {
 
 bd() {
   if [ "${BD_LANE_DISABLE:-0}" = "1" ]; then
-    _il_bd_real "$@"
+    command bd "$@"
     return $?
   fi
   if [ "$#" -eq 0 ] || { [ "$1" != "create" ] && [ "$1" != "new" ]; }; then
-    _il_bd_real "$@"
+    command bd "$@"
     return $?
   fi
+
+  # A shell restored from a function snapshot may carry `bd` without the
+  # helpers below. Forward untagged rather than fail or drop the command.
+  local _il_h
+  for _il_h in _il_bd_scan_args _il_bd_log _il_bd_detect_lane_local _il_lane_resolve; do
+    if ! declare -F "$_il_h" > /dev/null 2>&1; then
+      local _il_fb=() _il_a
+      for _il_a in "$@"; do
+        [ "$_il_a" != "--no-lane" ] && _il_fb+=("$_il_a")
+      done
+      command bd "${_il_fb[@]}"
+      return $?
+    fi
+  done
 
   local sub="$1"; shift
   local scan
@@ -194,13 +208,13 @@ bd() {
       [ "$a" != "--no-lane" ] && args+=("$a")
     done
     _il_bd_log "skipped (--no-lane)"
-    _il_bd_real "$sub" "${args[@]}"
+    command bd "$sub" "${args[@]}"
     return $?
   fi
 
   if [ "$has_labels" = "1" ]; then
     _il_bd_log "skipped (--labels supplied)"
-    _il_bd_real "$sub" "$@"
+    command bd "$sub" "$@"
     return $?
   fi
 
@@ -236,11 +250,11 @@ bd() {
 
   if [ -n "$lane" ]; then
     _il_bd_log "lane=${lane} (${source})"
-    _il_bd_real "$sub" "$@" --labels="$lane"
+    command bd "$sub" "$@" --labels="$lane"
     return $?
   fi
   _il_bd_log "no lane resolved"
-  _il_bd_real "$sub" "$@"
+  command bd "$sub" "$@"
 }
 
 # Export functions so child non-interactive shells (e.g. Claude Code's Bash tool,
