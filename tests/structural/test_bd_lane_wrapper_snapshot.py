@@ -237,3 +237,58 @@ def test_partial_helper_restoration_no_missing_fn_diagnostic(sandbox):
     assert r.returncode == 0, f"stderr={r.stderr}"
     assert "command not found" not in r.stderr
     assert _args(sandbox) == ["create", "Partial helper task", "--dry-run"]
+
+
+@pytest.mark.parametrize("subcmd", ["create", "new"])
+@pytest.mark.parametrize("cluster", ["-qd", "-vd", "-qvd", "-hd"])
+def test_preserves_clustered_short_flag_no_lane_and_dry_run(sandbox, fragment, subcmd, cluster):
+    """R2 P1 regression: clustered short flags ending in value flag (-qd, -vd) must preserve '--no-lane' value and '--dry-run'."""
+    r = _run(
+        sandbox,
+        f'bd {subcmd} "Sample task" {cluster} "--no-lane" --dry-run',
+        fragment=fragment,
+    )
+    assert (r.returncode, r.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "Sample task", cluster, "--no-lane", "--dry-run"]
+
+
+@pytest.mark.parametrize("subcmd", ["create", "new"])
+def test_clustered_boolean_and_attached_short_flags_strip_real_no_lane(sandbox, fragment, subcmd):
+    """Pure boolean clusters (-qv) and attached-value clusters (-qdfoo) must still strip a genuine following --no-lane."""
+    r1 = _run(sandbox, f'bd {subcmd} "Sample task" -qv --no-lane --dry-run', fragment=fragment)
+    assert (r1.returncode, r1.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "Sample task", "-qv", "--dry-run"]
+
+    r2 = _run(sandbox, f'bd {subcmd} "Sample task" -qdfoo --no-lane --dry-run', fragment=fragment)
+    assert (r2.returncode, r2.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "Sample task", "-qdfoo", "--dry-run"]
+
+
+def test_transitive_helper_unset_no_missing_fn_diagnostic(sandbox):
+    """R2 P3 regression: unsetting transitive _il_lane_tmux_session_name must fall back cleanly without command not found."""
+    r = _run(
+        sandbox,
+        'unset -f _il_lane_tmux_session_name; bd create "Transitive helper task" --dry-run',
+        fragment=None,
+    )
+    assert r.returncode == 0, f"stderr={r.stderr}"
+    assert "command not found" not in r.stderr
+    assert _args(sandbox) == ["create", "Transitive helper task", "--dry-run"]
+
+
+def test_sourced_attached_l_flag_skips_lane_and_doubledash_keeps_labels_flag(sandbox):
+    """R2 P3 regression: attached -lmanual skips auto-lane; injected --labels precedes --."""
+    sideband_dir = sandbox["home"] / ".interband" / "interphase" / "lane"
+    sideband_dir.mkdir(parents=True)
+    (sideband_dir / "sess-r3.json").write_text('{"payload":{"lane":"ux"}}\n')
+    _set(sandbox, stdout="made\n")
+    env = {"CLAUDE_SESSION_ID": "sess-r3"}
+
+    r1 = _run(sandbox, 'bd create "Manual" -lmanual --dry-run', fragment=None, extra_env=env)
+    assert (r1.returncode, r1.stderr) == (0, "")
+    assert _args(sandbox) == ["create", "Manual", "-lmanual", "--dry-run"]
+
+    r2 = _run(sandbox, 'bd create --dry-run -- "Title after dd"', fragment=None, extra_env=env)
+    assert r2.returncode == 0, f"stderr={r2.stderr}"
+    assert "command not found" not in r2.stderr
+    assert _args(sandbox) == ["create", "--dry-run", "--labels=ux", "--", "Title after dd"]
