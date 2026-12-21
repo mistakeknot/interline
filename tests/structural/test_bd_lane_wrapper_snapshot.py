@@ -181,3 +181,59 @@ def test_create_without_helpers_still_strips_no_lane(sandbox):
     r = _run(sandbox, "bd create 'a title' --no-lane", fragment=_bd_only_fragment(sandbox["tmp"]))
     assert r.returncode == 0
     assert _args(sandbox) == ["create", "a title"]
+
+
+@pytest.mark.parametrize("subcmd", ["create", "new"])
+def test_preserves_no_lane_option_value_and_dry_run(sandbox, fragment, subcmd):
+    """P1 regression: --description '--no-lane' --dry-run must not drop --no-lane or shift --dry-run."""
+    r = _run(
+        sandbox,
+        f'bd {subcmd} "Sample task" --description "--no-lane" --dry-run',
+        fragment=fragment,
+    )
+    assert (r.returncode, r.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "Sample task", "--description", "--no-lane", "--dry-run"]
+
+
+@pytest.mark.parametrize("subcmd", ["create", "new"])
+def test_preserves_short_desc_and_doubledash_no_lane(sandbox, fragment, subcmd):
+    """Option values (-d '--no-lane') and positional args after -- must not be stripped."""
+    r1 = _run(
+        sandbox,
+        f'bd {subcmd} "Sample task" -d "--no-lane" --dry-run',
+        fragment=fragment,
+    )
+    assert (r1.returncode, r1.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "Sample task", "-d", "--no-lane", "--dry-run"]
+
+    r2 = _run(
+        sandbox,
+        f'bd {subcmd} --dry-run -- "--no-lane"',
+        fragment=fragment,
+    )
+    assert (r2.returncode, r2.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "--dry-run", "--", "--no-lane"]
+
+
+@pytest.mark.parametrize("subcmd", ["create", "new"])
+def test_strips_real_no_lane_after_boolean_flag(sandbox, fragment, subcmd):
+    """A genuine --no-lane flag following a boolean flag (--dry-run) is still stripped."""
+    r = _run(
+        sandbox,
+        f'bd {subcmd} "Sample task" --dry-run --no-lane',
+        fragment=fragment,
+    )
+    assert (r.returncode, r.stderr) == (0, "")
+    assert _args(sandbox) == [subcmd, "Sample task", "--dry-run"]
+
+
+def test_partial_helper_restoration_no_missing_fn_diagnostic(sandbox):
+    """P3 regression: missing _il_bd_classify_haiku while other helpers exist must not emit command not found."""
+    r = _run(
+        sandbox,
+        'unset -f _il_bd_classify_haiku; bd create "Partial helper task" --dry-run',
+        fragment=None,
+    )
+    assert r.returncode == 0, f"stderr={r.stderr}"
+    assert "command not found" not in r.stderr
+    assert _args(sandbox) == ["create", "Partial helper task", "--dry-run"]

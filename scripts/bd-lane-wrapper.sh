@@ -159,6 +159,7 @@ _il_bd_scan_args() {
       --description|-d) capture_next="desc" ;;
       --description=*) desc="${a#*=}" ;;
       -d=*) desc="${a#*=}" ;;
+      --dry-run|--ephemeral|--force|-h|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|-q|--quiet|--readonly|--sandbox|-v|--verbose) capture_next="" ;;
       --*=*|-?=*) capture_next="" ;;
       --*|-?) capture_next="skip" ;;
       *)
@@ -184,13 +185,43 @@ bd() {
   # A shell restored from a function snapshot may carry `bd` without the
   # helpers below. Forward untagged rather than fail or drop the command.
   local _il_h
-  for _il_h in _il_bd_scan_args _il_bd_log _il_bd_detect_lane_local _il_lane_resolve; do
+  for _il_h in _il_bd_scan_args _il_bd_log _il_bd_detect_lane_local _il_lane_resolve _il_bd_classify_haiku _il_bd_lane_has_beads _il_bd_warn_phantom; do
     if ! declare -F "$_il_h" > /dev/null 2>&1; then
-      local _il_fb=() _il_a
+      local _il_sub="$1"; shift
+      local _il_fb=() _il_a _il_skip_next=0 _il_past_dd=0
       for _il_a in "$@"; do
-        [ "$_il_a" != "--no-lane" ] && _il_fb+=("$_il_a")
+        if [ "$_il_past_dd" = "1" ]; then
+          _il_fb+=("$_il_a")
+          continue
+        fi
+        if [ "$_il_skip_next" = "1" ]; then
+          _il_fb+=("$_il_a")
+          _il_skip_next=0
+          continue
+        fi
+        case "$_il_a" in
+          --)
+            _il_past_dd=1
+            _il_fb+=("$_il_a")
+            ;;
+          --no-lane)
+            ;;
+          --dry-run|--ephemeral|--force|-h|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|-q|--quiet|--readonly|--sandbox|-v|--verbose)
+            _il_fb+=("$_il_a")
+            ;;
+          --*=*|-?=*)
+            _il_fb+=("$_il_a")
+            ;;
+          --*|-?)
+            _il_fb+=("$_il_a")
+            _il_skip_next=1
+            ;;
+          *)
+            _il_fb+=("$_il_a")
+            ;;
+        esac
       done
-      command bd "${_il_fb[@]}"
+      command bd "$_il_sub" "${_il_fb[@]}"
       return $?
     fi
   done
@@ -201,11 +232,40 @@ bd() {
   local has_labels has_no_lane title desc
   IFS=$'\t' read -r has_labels has_no_lane title desc <<<"$scan"
 
-  # Strip --no-lane before forwarding.
+  # Strip --no-lane flag (preserving option values and args after --) before forwarding.
   if [ "$has_no_lane" = "1" ]; then
-    local args=()
+    local args=() _il_skip_next=0 _il_past_dd=0
     for a in "$@"; do
-      [ "$a" != "--no-lane" ] && args+=("$a")
+      if [ "$_il_past_dd" = "1" ]; then
+        args+=("$a")
+        continue
+      fi
+      if [ "$_il_skip_next" = "1" ]; then
+        args+=("$a")
+        _il_skip_next=0
+        continue
+      fi
+      case "$a" in
+        --)
+          _il_past_dd=1
+          args+=("$a")
+          ;;
+        --no-lane)
+          ;;
+        --dry-run|--ephemeral|--force|-h|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|-q|--quiet|--readonly|--sandbox|-v|--verbose)
+          args+=("$a")
+          ;;
+        --*=*|-?=*)
+          args+=("$a")
+          ;;
+        --*|-?)
+          args+=("$a")
+          _il_skip_next=1
+          ;;
+        *)
+          args+=("$a")
+          ;;
+      esac
     done
     _il_bd_log "skipped (--no-lane)"
     command bd "$sub" "${args[@]}"
