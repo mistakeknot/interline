@@ -137,6 +137,7 @@ Title: ${title}"
 _il_bd_scan_args() {
   local has_labels=0 has_no_lane=0 title="" desc=""
   local capture_next="" past_doubledash=0
+  local a _il_s _il_i _il_ch
   for a in "$@"; do
     if [ "$past_doubledash" = "1" ]; then
       [ -z "$title" ] && title="$a"
@@ -154,15 +155,47 @@ _il_bd_scan_args() {
     case "$a" in
       --) past_doubledash=1 ;;
       --no-lane) has_no_lane=1 ;;
-      --labels|-l) has_labels=1; capture_next="skip" ;;
-      --labels=*|-l=*) has_labels=1 ;;
-      --description|-d) capture_next="desc" ;;
+      --labels) has_labels=1; capture_next="skip" ;;
+      --labels=*) has_labels=1 ;;
+      --description) capture_next="desc" ;;
       --description=*) desc="${a#*=}" ;;
-      -d=*) desc="${a#*=}" ;;
-      --*=*|-?=*) capture_next="" ;;
-      --*|-?) capture_next="skip" ;;
+      --dry-run|--ephemeral|--force|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|--quiet|--readonly|--sandbox|--verbose)
+        capture_next="" ;;
+      --*=*) capture_next="" ;;
+      --*) capture_next="skip" ;;
+      -?*)
+        _il_s="${a#-}"
+        for (( _il_i = 0; _il_i < ${#_il_s}; _il_i++ )); do
+          _il_ch="${_il_s:_il_i:1}"
+          case "$_il_ch" in
+            h|q|v) ;;
+            l)
+              has_labels=1
+              if [ $(( _il_i + 1 )) -eq ${#_il_s} ]; then
+                capture_next="skip"
+              fi
+              break
+              ;;
+            d)
+              if [ $(( _il_i + 1 )) -eq ${#_il_s} ]; then
+                capture_next="desc"
+              else
+                local _il_rest="${_il_s:_il_i+1}"
+                desc="${_il_rest#=}"
+              fi
+              break
+              ;;
+            *)
+              if [ $(( _il_i + 1 )) -eq ${#_il_s} ]; then
+                capture_next="skip"
+              fi
+              break
+              ;;
+          esac
+        done
+        ;;
       *)
-        if [ -z "$title" ] && [[ "$a" != -* ]]; then
+        if [ -z "$title" ]; then
           title="$a"
         fi
         ;;
@@ -173,13 +206,77 @@ _il_bd_scan_args() {
 
 bd() {
   if [ "${BD_LANE_DISABLE:-0}" = "1" ]; then
-    _il_bd_real "$@"
+    command bd "$@"
     return $?
   fi
   if [ "$#" -eq 0 ] || { [ "$1" != "create" ] && [ "$1" != "new" ]; }; then
-    _il_bd_real "$@"
+    command bd "$@"
     return $?
   fi
+
+  # A shell restored from a function snapshot may carry `bd` without all
+  # direct and transitive helpers below. Forward untagged rather than fail
+  # or emit missing-function diagnostics.
+  local _il_h
+  for _il_h in \
+    _il_bd_scan_args _il_bd_log _il_bd_detect_lane_local _il_bd_classify_haiku \
+    _il_bd_lane_vocab _il_bd_lane_has_beads _il_bd_lane_suggestions _il_bd_warn_phantom \
+    _il_lane_resolve _il_lane_parse_session_name _il_lane_tmux_session_name; do
+    if ! declare -F "$_il_h" > /dev/null 2>&1; then
+      local _il_sub="$1"; shift
+      local _il_fb=() _il_a _il_skip_next=0 _il_past_dd=0 _il_s _il_i _il_ch
+      for _il_a in "$@"; do
+        if [ "$_il_past_dd" = "1" ]; then
+          _il_fb+=("$_il_a")
+          continue
+        fi
+        if [ "$_il_skip_next" = "1" ]; then
+          _il_fb+=("$_il_a")
+          _il_skip_next=0
+          continue
+        fi
+        case "$_il_a" in
+          --)
+            _il_past_dd=1
+            _il_fb+=("$_il_a")
+            ;;
+          --no-lane)
+            ;;
+          --dry-run|--ephemeral|--force|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|--quiet|--readonly|--sandbox|--verbose)
+            _il_fb+=("$_il_a")
+            ;;
+          --*=*)
+            _il_fb+=("$_il_a")
+            ;;
+          --*)
+            _il_fb+=("$_il_a")
+            _il_skip_next=1
+            ;;
+          -?*)
+            _il_fb+=("$_il_a")
+            _il_s="${_il_a#-}"
+            for (( _il_i = 0; _il_i < ${#_il_s}; _il_i++ )); do
+              _il_ch="${_il_s:_il_i:1}"
+              case "$_il_ch" in
+                h|q|v) ;;
+                *)
+                  if [ $(( _il_i + 1 )) -eq ${#_il_s} ]; then
+                    _il_skip_next=1
+                  fi
+                  break
+                  ;;
+              esac
+            done
+            ;;
+          *)
+            _il_fb+=("$_il_a")
+            ;;
+        esac
+      done
+      command bd "$_il_sub" "${_il_fb[@]}"
+      return $?
+    fi
+  done
 
   local sub="$1"; shift
   local scan
@@ -187,20 +284,65 @@ bd() {
   local has_labels has_no_lane title desc
   IFS=$'\t' read -r has_labels has_no_lane title desc <<<"$scan"
 
-  # Strip --no-lane before forwarding.
+  # Strip --no-lane flag (preserving option values, clustered short flags, and args after --).
   if [ "$has_no_lane" = "1" ]; then
-    local args=()
+    local args=() _il_skip_next=0 _il_past_dd=0 _il_s _il_i _il_ch a
     for a in "$@"; do
-      [ "$a" != "--no-lane" ] && args+=("$a")
+      if [ "$_il_past_dd" = "1" ]; then
+        args+=("$a")
+        continue
+      fi
+      if [ "$_il_skip_next" = "1" ]; then
+        args+=("$a")
+        _il_skip_next=0
+        continue
+      fi
+      case "$a" in
+        --)
+          _il_past_dd=1
+          args+=("$a")
+          ;;
+        --no-lane)
+          ;;
+        --dry-run|--ephemeral|--force|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|--quiet|--readonly|--sandbox|--verbose)
+          args+=("$a")
+          ;;
+        --*=*)
+          args+=("$a")
+          ;;
+        --*)
+          args+=("$a")
+          _il_skip_next=1
+          ;;
+        -?*)
+          args+=("$a")
+          _il_s="${a#-}"
+          for (( _il_i = 0; _il_i < ${#_il_s}; _il_i++ )); do
+            _il_ch="${_il_s:_il_i:1}"
+            case "$_il_ch" in
+              h|q|v) ;;
+              *)
+                if [ $(( _il_i + 1 )) -eq ${#_il_s} ]; then
+                  _il_skip_next=1
+                fi
+                break
+                ;;
+            esac
+          done
+          ;;
+        *)
+          args+=("$a")
+          ;;
+      esac
     done
     _il_bd_log "skipped (--no-lane)"
-    _il_bd_real "$sub" "${args[@]}"
+    command bd "$sub" "${args[@]}"
     return $?
   fi
 
   if [ "$has_labels" = "1" ]; then
     _il_bd_log "skipped (--labels supplied)"
-    _il_bd_real "$sub" "$@"
+    command bd "$sub" "$@"
     return $?
   fi
 
@@ -236,11 +378,63 @@ bd() {
 
   if [ -n "$lane" ]; then
     _il_bd_log "lane=${lane} (${source})"
-    _il_bd_real "$sub" "$@" --labels="$lane"
+    # Insert --labels="$lane" before a real '--' terminator so it stays a flag;
+    # otherwise append at the end to preserve existing argument order.
+    local _il_out=() _il_inserted=0 _il_skip_next=0 _il_s _il_i _il_ch _il_a
+    for _il_a in "$@"; do
+      if [ "$_il_inserted" = "1" ]; then
+        _il_out+=("$_il_a")
+        continue
+      fi
+      if [ "$_il_skip_next" = "1" ]; then
+        _il_out+=("$_il_a")
+        _il_skip_next=0
+        continue
+      fi
+      case "$_il_a" in
+        --)
+          _il_out+=("--labels=${lane}" "--")
+          _il_inserted=1
+          ;;
+        --dry-run|--ephemeral|--force|--help|--no-history|--no-inherit-labels|--silent|--stdin|--validate|--global|--ignore-schema-skew|--json|--profile|--quiet|--readonly|--sandbox|--verbose)
+          _il_out+=("$_il_a")
+          ;;
+        --*=*)
+          _il_out+=("$_il_a")
+          ;;
+        --*)
+          _il_out+=("$_il_a")
+          _il_skip_next=1
+          ;;
+        -?*)
+          _il_out+=("$_il_a")
+          _il_s="${_il_a#-}"
+          for (( _il_i = 0; _il_i < ${#_il_s}; _il_i++ )); do
+            _il_ch="${_il_s:_il_i:1}"
+            case "$_il_ch" in
+              h|q|v) ;;
+              *)
+                if [ $(( _il_i + 1 )) -eq ${#_il_s} ]; then
+                  _il_skip_next=1
+                fi
+                break
+                ;;
+            esac
+          done
+          ;;
+        *)
+          _il_out+=("$_il_a")
+          ;;
+      esac
+    done
+    if [ "$_il_inserted" = "0" ]; then
+      _il_out+=("--labels=${lane}")
+    fi
+    command bd "$sub" "${_il_out[@]}"
     return $?
   fi
   _il_bd_log "no lane resolved"
-  _il_bd_real "$sub" "$@"
+  command bd "$sub" "$@"
 }
 
 # Export functions so child non-interactive shells (e.g. Claude Code's Bash tool,
