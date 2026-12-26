@@ -9,16 +9,8 @@
   ],
   "integrated_features": [
     {
-      "feature": "Context pressure indicator from intercheck",
-      "requires": "intercheck"
-    },
-    {
       "feature": "Budget alert from interstat",
       "requires": "interstat"
-    },
-    {
-      "feature": "Coordination state from interlock",
-      "requires": "interlock"
     },
     {
       "feature": "Bead context from interphase",
@@ -27,15 +19,12 @@
   ],
   "companions": {
     "recommended": [
-      "intercheck",
       "interphase",
-      "interlock",
       "interspect",
       "interstat"
     ],
     "optional": [
-      "interstat",
-      "interlock"
+      "interstat"
     ]
   }
 }
